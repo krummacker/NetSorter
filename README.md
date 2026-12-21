@@ -1,9 +1,9 @@
 # NetSorter
 
 NetSorter is a .NET 10 console application that compares several sorting
-implementations for comparable values. It measures each algorithm with random
-and already ordered integer data; the results are intended for experimentation,
-not rigorous benchmarking.
+implementations for comparable values using BenchmarkDotNet. Benchmarks cover
+random and already ordered integer data at multiple input sizes, with timing
+statistics and memory-allocation diagnostics.
 
 ## Algorithms
 
@@ -22,11 +22,16 @@ not rigorous benchmarking.
 From the repository root:
 
 ```sh
-dotnet run --project NetSorter
+dotnet run --configuration Release --project NetSorter
 ```
 
-The application runs warm-up passes, measures the sorters on random and ordered
-data, and prints their average elapsed times.
+BenchmarkDotNet runs its standard warmup and measurement jobs and writes
+reports under `BenchmarkDotNet.Artifacts/`. Use `--filter` to select benchmarks,
+for example:
+
+```sh
+dotnet run --configuration Release --project NetSorter -- --filter '*StandardLibrarySort*'
+```
 
 ## Tests
 

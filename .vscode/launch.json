@@ -10,7 +10,7 @@
             "request": "launch",
             "preLaunchTask": "build",
             // If you have changed target frameworks, make sure to update the program path.
-            "program": "${workspaceFolder}/NetSorter/bin/Debug/net10.0/NetSorter.dll",
+            "program": "${workspaceFolder}/NetSorter/bin/Release/net10.0/NetSorter.dll",
             "args": [],
             "cwd": "${workspaceFolder}/NetSorter",
             // For more information about the 'console' field, see https://aka.ms/VSCode-CS-LaunchJson-Console

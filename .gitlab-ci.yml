@@ -9,8 +9,7 @@ check:
     - dotnet build ./NetSorter
     - dotnet build ./NetSorterTest
     - dotnet test ./NetSorterTest
-    - ls -la ./NetSorter/bin/Debug/net10.0/
-    - ./NetSorter/bin/Debug/net10.0/NetSorter
+    - dotnet run --project ./NetSorter --configuration Release -- --list flat
 
 # included in test stage
 include:

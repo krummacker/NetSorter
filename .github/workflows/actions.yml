@@ -13,5 +13,4 @@ jobs:
       - run: dotnet build ./NetSorter
       - run: dotnet build ./NetSorterTest
       - run: dotnet test ./NetSorterTest
-      - run: ls -la ./NetSorter/bin/Debug/net10.0/
-      - run: ./NetSorter/bin/Debug/net10.0/NetSorter
+      - run: dotnet run --project ./NetSorter --configuration Release -- --list flat
