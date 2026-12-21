@@ -171,5 +171,42 @@ namespace SorterTest
                     + ListToStringFormatter<int>.Format(actual));
             }
         }
+
+        [TestMethod]
+        public void QuickSorters_WithAdversarialInputs_SortWithoutMutatingInput()
+        {
+            const int size = 20_000;
+            (string Name, List<int> Values)[] inputs =
+            {
+                ("sorted", Enumerable.Range(0, size).ToList()),
+                ("reverse-sorted", Enumerable.Range(0, size).Reverse().ToList()),
+                ("all-equal", Enumerable.Repeat(42, size).ToList())
+            };
+            List<ISorter<int>> sorters = new()
+            {
+                new FirstIsPivotQuickSorter<int>(),
+                new RandomPivotQuickSorter<int>(),
+                new MedianPivotQuickSorter<int>(),
+                new ThreadQuickSorter<int>(),
+                new TaskQuickSorter<int>(),
+                new RemovingInsertingQuickSorter<int>()
+            };
+
+            foreach ((string name, List<int> input) in inputs)
+            {
+                List<int> original = new(input);
+                List<int> expected = input.OrderBy(value => value).ToList();
+
+                foreach (ISorter<int> sorter in sorters)
+                {
+                    List<int> actual = sorter.Sort(input);
+
+                    Assert.IsTrue(expected.SequenceEqual(actual),
+                        $"{sorter.GetType().Name} failed for {name} input");
+                    Assert.IsTrue(original.SequenceEqual(input),
+                        $"{sorter.GetType().Name} modified its input");
+                }
+            }
+        }
     }
 }

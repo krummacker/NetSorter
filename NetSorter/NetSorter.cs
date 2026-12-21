@@ -54,9 +54,9 @@
     }
 
     /// <summary>
-    /// Abstract base class for sorters that use the quicksort algorithm. This
-    /// implementation creates new list objects in each sorting step instead of
-    /// removing/inserting in place.
+    /// Abstract base class for quicksort implementations. Uses three-way
+    /// partitioning and falls back to the .NET sorter after excessive depth.
+    /// Each partition creates new lists instead of modifying the input list.
     /// </summary>
     public abstract class AbstractCreatingQuickSorter<T> : ISorter<T> where T : IComparable
     {
@@ -68,52 +68,64 @@
                 return input;
             }
 
-            // Let subclasses compute the pivot index.
-            List<T> copy = new(input);
-            int pivotIndex = ComputePivotIndex(copy);
-            T pivot = copy[pivotIndex];
-            copy.RemoveAt(pivotIndex);
+            int depthLimit = 2 * (int)Math.Log2(input.Count);
+            return Sort(input, depthLimit);
+        }
 
-            // This implementation creates new lists in every step but this
-            // has turned out to be quicker than using the Insert() and
-            // RemoveAt() methods in List.
+        protected List<T> Sort(List<T> input, int depthLimit)
+        {
+            if (input.Count < 2)
+            {
+                return input;
+            }
+
+            if (depthLimit == 0)
+            {
+                input.Sort();
+                return input;
+            }
+
+            int pivotIndex = ComputePivotIndex(input);
+            T pivot = input[pivotIndex];
             List<T> smaller = new();
+            List<T> equal = new();
             List<T> bigger = new();
 
-            List<T>.Enumerator enumerator = copy.GetEnumerator();
-            while (enumerator.MoveNext())
+            foreach (T value in input)
             {
-                T c = enumerator.Current;
-                if (c.CompareTo(pivot) < 0)
+                int comparison = value.CompareTo(pivot);
+                if (comparison < 0)
                 {
-                    smaller.Add(c);
+                    smaller.Add(value);
+                }
+                else if (comparison > 0)
+                {
+                    bigger.Add(value);
                 }
                 else
                 {
-                    bigger.Add(c);
+                    equal.Add(value);
                 }
             }
 
-            return SortSublistsAndConcatenate(smaller, pivot, bigger);
+            return SortSublistsAndConcatenate(smaller, equal, bigger,
+                depthLimit - 1);
         }
 
         /// <summary>
         /// Can be overridden in subclasses to facilitate parallel processing.
         /// </summary>
         /// <param name="smaller">items that are smaller than the pivot</param>
-        /// <param name="pivot">the pivor element</param>
+        /// <param name="equal">items that are equal to the pivot</param>
         /// <param name="bigger">items that are larger than the pivot</param>
+        /// <param name="depthLimit">remaining partition depth before fallback</param>
         /// <returns>the fully sorted list</returns>
         internal virtual List<T> SortSublistsAndConcatenate(List<T> smaller,
-            T pivot, List<T> bigger)
+            List<T> equal, List<T> bigger, int depthLimit)
         {
-            List<T> first = Sort(smaller);
-            List<T> last = Sort(bigger);
-
-            List<T> result = new();
-            result.AddRange(first);
-            result.Add(pivot);
-            result.AddRange(last);
+            List<T> result = Sort(smaller, depthLimit);
+            result.AddRange(equal);
+            result.AddRange(Sort(bigger, depthLimit));
             return result;
         }
 
@@ -196,46 +208,47 @@
     }
 
     /// <summary>
-    /// A method object for encapsulating a call to an ISorter's Sort method.
+    /// Encapsulates a sorting operation and stores its result.
     /// </summary>
     internal class SortExecutor<T> where T : IComparable
     {
-        private ISorter<T> Sorter { get; }
-        private List<T> Input { get; }
+        private Func<List<T>> Sort { get; }
         internal List<T> Output { get; set; }
 
-        internal SortExecutor(ISorter<T> sorter, List<T> input)
+        internal SortExecutor(Func<List<T>> sort)
         {
-            Sorter = sorter;
-            Input = input;
+            Sort = sort;
             Output = new();
         }
 
         internal void Execute()
         {
-            Output = Sorter.Sort(Input);
+            Output = Sort();
         }
     }
 
     /// <summary>
-    /// Sorts lists using quicksort with a pivot element determined as a median
-    /// of three elements. Uses very simple threading to facilitate parallel
-    /// processing.
-    ///
-    /// Works only on lists up to 5,000 elements on a M1 MacBook Pro and is
-    /// always slower than other ISorter implementations.
+    /// Sorts lists using quicksort with a median-of-three pivot. Uses threads
+    /// for sufficiently large partitions.
     /// </summary>
     public class ThreadQuickSorter<T> : MedianPivotQuickSorter<T> where T : IComparable
     {
+        private const int ParallelPartitionThreshold = 256;
+
         /// <summary>
-        /// Overrides the virtual base class implementation by sorting the
-        /// smaller and the bigger list each one in their own thread.
+        /// Sorts large partitions on separate threads.
         /// </summary>
         internal override List<T> SortSublistsAndConcatenate(List<T> smaller,
-            T pivot, List<T> bigger)
+            List<T> equal, List<T> bigger, int depthLimit)
         {
-            SortExecutor<T> runner1 = new(this, smaller);
-            SortExecutor<T> runner2 = new(this, bigger);
+            if (smaller.Count + bigger.Count < ParallelPartitionThreshold)
+            {
+                return base.SortSublistsAndConcatenate(smaller, equal, bigger,
+                    depthLimit);
+            }
+
+            SortExecutor<T> runner1 = new(() => Sort(smaller, depthLimit));
+            SortExecutor<T> runner2 = new(() => Sort(bigger, depthLimit));
 
             Thread thread1 = new(runner1.Execute);
             Thread thread2 = new(runner2.Execute);
@@ -249,29 +262,32 @@
             List<T> first = runner1.Output;
             List<T> last = runner2.Output;
 
-            List<T> result = new();
-            result.AddRange(first);
-            result.Add(pivot);
+            List<T> result = first;
+            result.AddRange(equal);
             result.AddRange(last);
             return result;
         }
     }
 
     /// <summary>
-    /// Sorts lists using quicksort with a pivot element determined as a median
-    /// of three elements. Uses tasks to facilitate parallel processing.
-    ///
-    /// This algorithm is always slower than a single-threaded median-based
-    /// quicksorter, presumably because of the overhead related to task
-    /// creation.
+    /// Sorts lists using quicksort with a median-of-three pivot. Uses tasks
+    /// for sufficiently large partitions.
     /// </summary>
     public class TaskQuickSorter<T> : MedianPivotQuickSorter<T> where T : IComparable
     {
+        private const int ParallelPartitionThreshold = 256;
+
         internal override List<T> SortSublistsAndConcatenate(List<T> smaller,
-            T pivot, List<T> bigger)
+            List<T> equal, List<T> bigger, int depthLimit)
         {
-            SortExecutor<T> runner1 = new(this, smaller);
-            SortExecutor<T> runner2 = new(this, bigger);
+            if (smaller.Count + bigger.Count < ParallelPartitionThreshold)
+            {
+                return base.SortSublistsAndConcatenate(smaller, equal, bigger,
+                    depthLimit);
+            }
+
+            SortExecutor<T> runner1 = new(() => Sort(smaller, depthLimit));
+            SortExecutor<T> runner2 = new(() => Sort(bigger, depthLimit));
 
             Task task1 = Task.Run(runner1.Execute);
             Task task2 = Task.Run(runner2.Execute);
@@ -282,53 +298,85 @@
             List<T> first = runner1.Output;
             List<T> last = runner2.Output;
 
-            List<T> result = new();
-            result.AddRange(first);
-            result.Add(pivot);
+            List<T> result = first;
+            result.AddRange(equal);
             result.AddRange(last);
             return result;
         }
     }
 
     /// <summary>
-    /// Sorts Lists using the quick sort algorithm. This implementation does
-    /// not create any new objects but removes/inserts in place. The pivot
-    /// element is the first element of the sublist to be sorted.
+    /// Sorts lists using in-place three-way quicksort with a depth-limited
+    /// fallback to the .NET sorting implementation.
     /// </summary>
     public class RemovingInsertingQuickSorter<T> : ISorter<T> where T : IComparable
     {
         public List<T> Sort(List<T> input)
         {
             List<T> copy = new(input);
-            Sort(copy, 0, input.Count - 1);
+            if (copy.Count > 1)
+            {
+                int depthLimit = 2 * (int)Math.Log2(copy.Count);
+                Sort(copy, 0, copy.Count - 1, depthLimit);
+            }
             return copy;
         }
 
-        private void Sort(List<T> list, int start, int end)
+        private static void Sort(List<T> list, int start, int end,
+            int depthLimit)
         {
-            if (start >= end)
+            while (start < end)
             {
-                // list is empty or has only 1 element = already sorted
-                return;
-            }
-
-            int pivotIndex = start;
-            T pivot = list[pivotIndex];
-            for (int i = start + 1; i <= end; ++i)
-            {
-                T current = list[i];
-                if (current.CompareTo(pivot) < 0)
+                if (depthLimit == 0)
                 {
-                    // these are slow
-                    list.RemoveAt(i);
-                    list.Insert(start, current);
+                    list.Sort(start, end - start + 1, null);
+                    return;
+                }
 
-                    ++pivotIndex;
+                depthLimit--;
+                T pivot = list[start + ((end - start) / 2)];
+                int smallerEnd = start;
+                int current = start;
+                int biggerStart = end;
+
+                while (current <= biggerStart)
+                {
+                    int comparison = list[current].CompareTo(pivot);
+                    if (comparison < 0)
+                    {
+                        Swap(list, smallerEnd, current);
+                        smallerEnd++;
+                        current++;
+                    }
+                    else if (comparison > 0)
+                    {
+                        Swap(list, current, biggerStart);
+                        biggerStart--;
+                    }
+                    else
+                    {
+                        current++;
+                    }
+                }
+
+                if (smallerEnd - start < end - biggerStart)
+                {
+                    Sort(list, start, smallerEnd - 1, depthLimit);
+                    start = biggerStart + 1;
+                }
+                else
+                {
+                    Sort(list, biggerStart + 1, end, depthLimit);
+                    end = smallerEnd - 1;
                 }
             }
+        }
 
-            Sort(list, start, pivotIndex - 1);
-            Sort(list, pivotIndex + 1, end);
+        private static void Swap(List<T> list, int first, int second)
+        {
+            T temp = list[first];
+            list[first] = list[second];
+            list[second] = temp;
         }
     }
 }
