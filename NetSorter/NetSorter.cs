@@ -69,10 +69,11 @@
             }
 
             int depthLimit = 2 * (int)Math.Log2(input.Count);
-            return Sort(input, depthLimit);
+            return Sort(input, depthLimit, Environment.ProcessorCount);
         }
 
-        protected List<T> Sort(List<T> input, int depthLimit)
+        protected List<T> Sort(List<T> input, int depthLimit,
+            int parallelismBudget)
         {
             if (input.Count < 2)
             {
@@ -109,7 +110,7 @@
             }
 
             return SortSublistsAndConcatenate(smaller, equal, bigger,
-                depthLimit - 1);
+                depthLimit - 1, parallelismBudget);
         }
 
         /// <summary>
@@ -119,13 +120,15 @@
         /// <param name="equal">items that are equal to the pivot</param>
         /// <param name="bigger">items that are larger than the pivot</param>
         /// <param name="depthLimit">remaining partition depth before fallback</param>
+        /// <param name="parallelismBudget">available parallel workers</param>
         /// <returns>the fully sorted list</returns>
         internal virtual List<T> SortSublistsAndConcatenate(List<T> smaller,
-            List<T> equal, List<T> bigger, int depthLimit)
+            List<T> equal, List<T> bigger, int depthLimit,
+            int parallelismBudget)
         {
-            List<T> result = Sort(smaller, depthLimit);
+            List<T> result = Sort(smaller, depthLimit, parallelismBudget);
             result.AddRange(equal);
-            result.AddRange(Sort(bigger, depthLimit));
+            result.AddRange(Sort(bigger, depthLimit, parallelismBudget));
             return result;
         }
 
@@ -239,28 +242,36 @@
         /// Sorts large partitions on separate threads.
         /// </summary>
         internal override List<T> SortSublistsAndConcatenate(List<T> smaller,
-            List<T> equal, List<T> bigger, int depthLimit)
+            List<T> equal, List<T> bigger, int depthLimit,
+            int parallelismBudget)
         {
-            if (smaller.Count + bigger.Count < ParallelPartitionThreshold)
+            if (parallelismBudget <= 1
+                || smaller.Count < ParallelPartitionThreshold
+                || bigger.Count < ParallelPartitionThreshold)
             {
                 return base.SortSublistsAndConcatenate(smaller, equal, bigger,
-                    depthLimit);
+                    depthLimit, parallelismBudget);
             }
 
-            SortExecutor<T> runner1 = new(() => Sort(smaller, depthLimit));
-            SortExecutor<T> runner2 = new(() => Sort(bigger, depthLimit));
+            int smallerBudget = parallelismBudget / 2;
+            int biggerBudget = parallelismBudget - smallerBudget;
+            SortExecutor<T> runner = new(() =>
+                Sort(smaller, depthLimit, smallerBudget));
 
-            Thread thread1 = new(runner1.Execute);
-            Thread thread2 = new(runner2.Execute);
+            Thread thread = new(runner.Execute);
 
-            thread1.Start();
-            thread2.Start();
+            thread.Start();
+            List<T> last;
+            try
+            {
+                last = Sort(bigger, depthLimit, biggerBudget);
+            }
+            finally
+            {
+                thread.Join();
+            }
 
-            thread1.Join();
-            thread2.Join();
-
-            List<T> first = runner1.Output;
-            List<T> last = runner2.Output;
+            List<T> first = runner.Output;
 
             List<T> result = first;
             result.AddRange(equal);
@@ -278,25 +289,24 @@
         private const int ParallelPartitionThreshold = 256;
 
         internal override List<T> SortSublistsAndConcatenate(List<T> smaller,
-            List<T> equal, List<T> bigger, int depthLimit)
+            List<T> equal, List<T> bigger, int depthLimit,
+            int parallelismBudget)
         {
-            if (smaller.Count + bigger.Count < ParallelPartitionThreshold)
+            if (parallelismBudget <= 1
+                || smaller.Count < ParallelPartitionThreshold
+                || bigger.Count < ParallelPartitionThreshold)
             {
                 return base.SortSublistsAndConcatenate(smaller, equal, bigger,
-                    depthLimit);
+                    depthLimit, parallelismBudget);
             }
 
-            SortExecutor<T> runner1 = new(() => Sort(smaller, depthLimit));
-            SortExecutor<T> runner2 = new(() => Sort(bigger, depthLimit));
+            int smallerBudget = parallelismBudget / 2;
+            int biggerBudget = parallelismBudget - smallerBudget;
+            Task<List<T>> smallerTask = Task.Run(() =>
+                Sort(smaller, depthLimit, smallerBudget));
 
-            Task task1 = Task.Run(runner1.Execute);
-            Task task2 = Task.Run(runner2.Execute);
-
-            task1.Wait();
-            task2.Wait();
-
-            List<T> first = runner1.Output;
-            List<T> last = runner2.Output;
+            List<T> last = Sort(bigger, depthLimit, biggerBudget);
+            List<T> first = smallerTask.GetAwaiter().GetResult();
 
             List<T> result = first;
             result.AddRange(equal);

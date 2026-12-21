@@ -49,6 +49,67 @@ namespace SorterTest
     [TestClass]
     public class SorterTest
     {
+        private sealed class ComparisonTracker
+        {
+            private int _activeComparisons;
+            private int _maximumConcurrentComparisons;
+
+            internal int MaximumConcurrentComparisons =>
+                Volatile.Read(ref _maximumConcurrentComparisons);
+
+            internal int Compare(int left, int right)
+            {
+                int activeComparisons =
+                    Interlocked.Increment(ref _activeComparisons);
+                int maximum;
+                while (activeComparisons >
+                    (maximum = Volatile.Read(ref _maximumConcurrentComparisons))
+                    && Interlocked.CompareExchange(
+                        ref _maximumConcurrentComparisons,
+                        activeComparisons, maximum) != maximum)
+                {
+                }
+
+                try
+                {
+                    Thread.SpinWait(1_000);
+                    return left.CompareTo(right);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _activeComparisons);
+                }
+            }
+        }
+
+        private sealed class TrackedInt : IComparable
+        {
+            private readonly ComparisonTracker _tracker;
+
+            internal int Value { get; }
+
+            internal TrackedInt(ComparisonTracker tracker, int value)
+            {
+                _tracker = tracker;
+                Value = value;
+            }
+
+            public int CompareTo(object? obj)
+            {
+                if (obj is null)
+                {
+                    return 1;
+                }
+
+                if (obj is not TrackedInt other)
+                {
+                    throw new ArgumentException("Object must be a TrackedInt");
+                }
+
+                return _tracker.Compare(Value, other.Value);
+            }
+        }
+
         [TestMethod]
         public void Sorters_With5Strings_SortCorrectly()
         {
@@ -206,6 +267,35 @@ namespace SorterTest
                     Assert.IsTrue(original.SequenceEqual(input),
                         $"{sorter.GetType().Name} modified its input");
                 }
+            }
+        }
+
+        [TestMethod]
+        public void ParallelSorters_DoNotExceedProcessorCount()
+        {
+            const int size = 4_096;
+            List<ISorter<TrackedInt>> sorters = new()
+            {
+                new ThreadQuickSorter<TrackedInt>(),
+                new TaskQuickSorter<TrackedInt>()
+            };
+
+            foreach (ISorter<TrackedInt> sorter in sorters)
+            {
+                ComparisonTracker tracker = new();
+                List<TrackedInt> input = Enumerable.Range(0, size)
+                    .Reverse()
+                    .Select(value => new TrackedInt(tracker, value))
+                    .ToList();
+
+                List<TrackedInt> actual = sorter.Sort(input);
+
+                Assert.IsTrue(actual.Select(value => value.Value)
+                    .SequenceEqual(Enumerable.Range(0, size)),
+                    $"{sorter.GetType().Name} failed to sort the input");
+                Assert.IsTrue(tracker.MaximumConcurrentComparisons
+                    <= Environment.ProcessorCount,
+                    $"{sorter.GetType().Name} exceeded the processor limit");
             }
         }
     }
