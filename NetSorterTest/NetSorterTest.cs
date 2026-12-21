@@ -125,7 +125,7 @@ namespace SorterTest
                 List<string> actual = sorter.Sort(input);
 
                 // Assert
-                Assert.AreEqual(actual.Count, 0, sorter.GetType().Name
+                Assert.AreEqual(0, actual.Count, sorter.GetType().Name
                     + "did not return empty list");
             }
         }
